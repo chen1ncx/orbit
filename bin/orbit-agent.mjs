@@ -38,9 +38,11 @@ async function main() {
     catch (error) { if (error.code !== 'ENOENT') throw error; token = secret(); await saveNew(ownerPath, token + '\n'); }
     const host = typeof opts.host === 'string' ? opts.host : '127.0.0.1';
     if (!['127.0.0.1', 'localhost', '::1'].includes(host) && !flag('allow-insecure-http')) throw new Error('Non-loopback HTTP listener requires --allow-insecure-http; put a TLS reverse proxy in front for remote access');
-    const port = number(opts.port, 8787, 1, 65535), relay = createRelay({ ownerToken: token });
+    const port = number(opts.port, 8787, 1, 65535);
+    const statePath = resolve(typeof opts.state === 'string' ? opts.state : `${dirname(ownerPath)}/relay-state.json`);
+    const relay = createRelay({ ownerToken: token, statePath });
     relay.server.on('error', error => { console.error(`Relay listener: ${error.code || error.message}`); process.exitCode = 1; });
-    relay.server.listen(port, host, () => console.error(`Relay listening on ${host}:${port}. Owner token stored privately at ${ownerPath}. Pairings and tasks are in memory; restart requires re-pairing.`));
+    relay.server.listen(port, host, () => console.error(`Relay listening on ${host}:${port}. Owner token stored privately at ${ownerPath}; approved agents persisted at ${statePath}. Running tasks do not survive a restart.`));
     let closing = false;
     const stop = async () => { if (closing) return; closing = true; await relay.close(); };
     process.once('SIGINT', stop); process.once('SIGTERM', stop); return;

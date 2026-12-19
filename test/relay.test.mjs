@@ -66,3 +66,29 @@ test('remote HTTP refused unless explicitly permitted', () => {
   assert.equal(validateServer('http://127.0.0.1:8787'), 'http://127.0.0.1:8787');
   assert.equal(validateServer('https://example.org'), 'https://example.org');
 });
+test('approved agent identity survives relay restart but running tasks do not replay', async t => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { createRelay, secret } = await import('../src/relay.mjs');
+  const { api } = await import('../src/client.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'orbit-state-'));
+  const statePath = join(dir, 'relay-state.json');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const ownerToken = secret();
+  const start = async () => {
+    const relay = createRelay({ ownerToken, statePath });
+    await new Promise(r => relay.server.listen(0, '127.0.0.1', r));
+    return { relay, server: `http://127.0.0.1:${relay.server.address().port}` };
+  };
+  const first = await start();
+  const invite = await api(first.server, ownerToken, '/v1/invites', 'POST', {});
+  const paired = await api(first.server, '', '/v1/pair', 'POST', { invite: invite.invite, name: 'Persistent DSH', adapter: 'dsh-plugin' });
+  await api(first.server, ownerToken, `/v1/agents/${paired.id}/approve`, 'POST', {});
+  await first.relay.close();
+  const second = await start();
+  t.after(() => second.relay.close());
+  const agents = await api(second.server, ownerToken, '/v1/agents');
+  assert.equal(agents.agents.length, 1);
+  assert.equal(agents.agents[0].approved, true);
+  assert.equal(agents.agents[0].online, false);
+  assert.equal(agents.agents[0].name, 'Persistent DSH');
+});

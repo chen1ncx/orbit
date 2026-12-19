@@ -1,6 +1,8 @@
 import http from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
+import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
+import { dirname } from 'node:path';
 
 export const secret = () => randomBytes(32).toString('base64url');
 const equal = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -16,9 +18,32 @@ async function body(req) {
 const bearer = req => req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : '';
 const scrub = task => ({ ...task, events: task.events.slice() });
 
-export function createRelay({ ownerToken, inviteTtlMs = 300000, maxTaskMs = 180000, now = Date.now } = {}) {
+export function createRelay({ ownerToken, inviteTtlMs = 300000, maxTaskMs = 180000, now = Date.now, statePath = null } = {}) {
   if (typeof ownerToken !== 'string' || ownerToken.length < 32) throw new Error('Owner token must contain at least 32 characters');
   const invites = new Map(), agents = new Map(), tasks = new Map();
+  // Agent identities and approvals survive relay restarts. Tasks do not:
+  // an interrupted task is never automatically replayed.
+  if (statePath) {
+    try {
+      const saved = JSON.parse(readFileSync(statePath, 'utf8'));
+      for (const a of Array.isArray(saved?.agents) ? saved.agents : []) {
+        if (typeof a?.id === 'string' && typeof a?.name === 'string' && typeof a?.token === 'string'
+            && ['command', 'claude', 'codex', 'dsh', 'dsh-plugin'].includes(a?.adapter) && typeof a?.approved === 'boolean') {
+          agents.set(a.id, { id: a.id, name: a.name, adapter: a.adapter, token: a.token, approved: a.approved, createdAt: Number(a.createdAt) || now(), socket: null });
+        }
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw new Error('Unable to read relay state; refusing to start with unclear identity state');
+    }
+  }
+  function persist() {
+    if (!statePath) return;
+    const data = JSON.stringify({ version: 1, agents: [...agents.values()].map(({ socket, ...a }) => a) }, null, 2) + '\n';
+    mkdirSync(dirname(statePath), { recursive: true, mode: 0o700 });
+    const temp = statePath + '.tmp';
+    writeFileSync(temp, data, { mode: 0o600 });
+    renameSync(temp, statePath);
+  }
   const wss = new WebSocketServer({
     noServer: true, maxPayload: 32768,
     // The in-process DSH plugin uses Node's built-in WebSocket, which cannot set
@@ -44,6 +69,7 @@ export function createRelay({ ownerToken, inviteTtlMs = 300000, maxTaskMs = 1800
         invites.delete(data.invite);
         const id = secret().slice(0, 16), token = secret();
         agents.set(id, { id, name: data.name.trim(), adapter: data.adapter, token, approved: false, createdAt: now(), socket: null });
+        persist();
         return send(res, 201, { id, token, status: 'pending_approval' });
       }
       if (!equal(bearer(req), ownerToken)) throw fail(401, 'Owner authentication required');
@@ -60,6 +86,7 @@ export function createRelay({ ownerToken, inviteTtlMs = 300000, maxTaskMs = 1800
         agent.approved = approval[2] === 'approve';
         if (agent.approved) sendWs(agent, { type: 'ready', agentId: agent.id });
         else { sendWs(agent, { type: 'revoked' }); agent.socket?.close(1008, 'Revoked'); agents.delete(agent.id); }
+        persist();
         return send(res, 200, { id: agent.id, approved: agent.approved });
       }
       if (req.method === 'POST' && path === '/v1/tasks') {
