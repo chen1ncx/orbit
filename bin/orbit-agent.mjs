@@ -28,7 +28,7 @@ async function inviteInput() {
   const input = createInterface({ input: process.stdin, output: process.stderr });
   try { return (await input.question('One-time invitation: ')).trim(); } finally { input.close(); }
 }
-const help = `Orbit Agent Connector — 0.1.0\n\nCommands:\n  relay [--host 127.0.0.1] [--port 8787] [--owner-file PATH]\n  invite --server URL [--owner-file PATH]\n  connect --server URL --adapter claude|codex|command --invite-stdin\n          [--name NAME] [--cwd DIR] [--command EXE] [--args-json '[]']\n          [--config PATH] [--timeout-ms 120000]\n  run [--config PATH]\n  agents --server URL\n  approve AGENT_ID --server URL\n  revoke AGENT_ID --server URL\n  task AGENT_ID --prompt TEXT --server URL\n  status TASK_ID --server URL\n  cancel TASK_ID --server URL\n\nOwner commands use ORBIT_OWNER_TOKEN or --owner-file (default ~/.orbit/owner-token).\nHTTPS required except loopback; --allow-insecure-http explicitly permits test LAN HTTP.\nThe connector runs real local Agent processes. Review the relay owner and working\ndirectory first. Agent-native safety settings are not disabled.\n`;
+const help = `Orbit Agent Connector — 0.1.0\n\nCommands:\n  relay [--host 127.0.0.1] [--port 8787] [--owner-file PATH]\n  invite --server URL [--owner-file PATH]\n  connect --server URL --adapter claude|codex|command --invite-stdin\n          [--name NAME] [--cwd DIR] [--command EXE] [--args-json '[]']\n          [--config PATH] [--timeout-ms 120000]\n  plugin-pair --server URL --invite-stdin [--name NAME] [--config PATH]\n          Pair the in-process DSH plugin (adapter dsh-plugin) and save its config.\n  run [--config PATH]\n  agents --server URL\n  approve AGENT_ID --server URL\n  revoke AGENT_ID --server URL\n  task AGENT_ID --prompt TEXT --server URL\n  status TASK_ID --server URL\n  cancel TASK_ID --server URL\n\nOwner commands use ORBIT_OWNER_TOKEN or --owner-file (default ~/.orbit/owner-token).\nHTTPS required except loopback; --allow-insecure-http explicitly permits test LAN HTTP.\nThe connector runs real local Agent processes. Review the relay owner and working\ndirectory first. Agent-native safety settings are not disabled.\n`;
 
 async function main() {
   if (!action || ['help', '--help', '-h'].includes(action)) { console.log(help); return; }
@@ -65,6 +65,17 @@ async function main() {
     run(config); return;
   }
   if (action === 'run') { const config = JSON.parse(await privateRead(configPath)); if (config.version !== 1) throw new Error('Unsupported config version'); config.server = validateServer(config.server, config.allowInsecure === true); run(config); return; }
+  if (action === 'plugin-pair') {
+    const server = serverUrl()
+    const identityName = typeof opts.name === 'string' ? opts.name : 'Orbit DSH'
+    const result = await api(server, '', '/v1/pair', 'POST', { invite: await inviteInput(), name: identityName, adapter: 'dsh-plugin' })
+    const pluginPath = resolve(typeof opts.config === 'string' ? opts.config : `${homedir()}/.orbit/plugin.json`)
+    try { await lstat(pluginPath); throw new Error('Plugin config already exists; choose another --config') } catch (e) { if (e.code !== 'ENOENT') throw e }
+    await saveNew(pluginPath, JSON.stringify({ version: 1, server, id: result.id, token: result.token, name: identityName }, null, 2) + '\n')
+    console.error(`Paired plugin identity ${result.id} and saved ${pluginPath}. Owner must approve it on the watch.`)
+    console.error('Install plugin/dsh from this repository into the running DSH profile, then restart DSH. See plugin/dsh/README.md.')
+    return
+  }
   const server = serverUrl(), token = await owner(); let result;
   if (action === 'invite') result = await api(server, token, '/v1/invites', 'POST', {});
   else if (action === 'agents') result = await api(server, token, '/v1/agents');

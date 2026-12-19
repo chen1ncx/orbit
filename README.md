@@ -23,6 +23,28 @@ npm install -g github:chen1ncx/orbit
 orbit-agent help
 ```
 
+## 推荐接法：把插件装进你正在用的 DSH
+
+`plugin/dsh/` 是一个 DSH Cordis 插件。它运行在**现有 DSH 进程内**，复用该 DSH 已经登录/配置好的模型、工具和凭据来执行手表派来的任务（每条任务在新会话里跑，并回传最终答复），不会另起一个缺模型密钥的 headless 进程。
+
+1. 手表「添加 Agent」生成一次性邀请；在跑 DSH 的机器上配对：
+
+   ```sh
+   orbit-agent plugin-pair --server https://你的中转地址 --name 我的DSH --invite-stdin
+   ```
+
+2. 把这个仓库的 `plugin/dsh` 装进你的 DSH profile，然后重启/重载 DSH：
+
+   ```sh
+   dsh plugin --profile web add /path/to/orbit/plugin/dsh
+   ```
+
+3. 在手表上批准出现的「我的DSH」，之后就能给它派任务。
+
+插件连接配置保存在 `~/.orbit/plugin.json`（0600）。当前插件不转发逐工具审批；需要人工批准的操作请到 DSH 处理，否则会超时。详见 [plugin/dsh/README.md](plugin/dsh/README.md)。
+
+下面第 3 节的独立进程适配器（尤其 `dsh` headless）仍保留给不想改 DSH profile 的场景；它不会继承 GUI 托管的凭据，需要自行给 headless 配模型。
+
 ## 1. 安装和启动中转
 
 ```sh

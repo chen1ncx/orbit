@@ -19,7 +19,12 @@ const scrub = task => ({ ...task, events: task.events.slice() });
 export function createRelay({ ownerToken, inviteTtlMs = 300000, maxTaskMs = 180000, now = Date.now } = {}) {
   if (typeof ownerToken !== 'string' || ownerToken.length < 32) throw new Error('Owner token must contain at least 32 characters');
   const invites = new Map(), agents = new Map(), tasks = new Map();
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 32768 });
+  const wss = new WebSocketServer({
+    noServer: true, maxPayload: 32768,
+    // The in-process DSH plugin uses Node's built-in WebSocket, which cannot set
+    // custom headers. It carries the agent credential in a subprotocol instead.
+    handleProtocols: protocols => protocols.has('orbit.v1') ? 'orbit.v1' : false,
+  });
   const sendWs = (agent, data) => { if (agent?.socket?.readyState === WebSocket.OPEN) { agent.socket.send(JSON.stringify(data)); return true; } return false; };
   function finish(task, state, error) { clearTimeout(task.timer); delete task.timer; task.status = state; task.updatedAt = now(); if (error) task.error = error; }
   function publicTask(task) { const { timer, ...rest } = task; return scrub(rest); }
@@ -34,7 +39,7 @@ export function createRelay({ ownerToken, inviteTtlMs = 300000, maxTaskMs = 1800
         const invite = invites.get(data.invite);
         if (!invite || invite.expiresAt <= now()) throw fail(401, 'Invalid or expired invitation');
         if (typeof data.name !== 'string' || !data.name.trim() || data.name.length > 80) throw fail(400, 'Agent name required (1-80 characters)');
-        if (!['command', 'claude', 'codex', 'dsh'].includes(data.adapter)) throw fail(400, 'Unsupported adapter');
+        if (!['command', 'claude', 'codex', 'dsh', 'dsh-plugin'].includes(data.adapter)) throw fail(400, 'Unsupported adapter');
         if (agents.size >= 100) throw fail(429, 'Agent limit reached');
         invites.delete(data.invite);
         const id = secret().slice(0, 16), token = secret();
@@ -83,7 +88,10 @@ export function createRelay({ ownerToken, inviteTtlMs = 300000, maxTaskMs = 1800
   });
   server.requestTimeout = 15000; server.headersTimeout = 10000;
   server.on('upgrade', (req, socket, head) => {
-    const agent = [...agents.values()].find(a => equal(a.token, bearer(req)));
+    const protocols = String(req.headers['sec-websocket-protocol'] ?? '').split(',').map(p => p.trim());
+    const protocolToken = protocols.find(p => p.startsWith('orbit.token.'))?.slice('orbit.token.'.length) ?? '';
+    const presented = bearer(req) || protocolToken;
+    const agent = [...agents.values()].find(a => equal(a.token, presented));
     if (req.url !== '/v1/agent' || req.headers.origin || !agent) { socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); return; }
     wss.handleUpgrade(req, socket, head, ws => {
       // Only one live connection can own tasks. Never replay work after reconnect.

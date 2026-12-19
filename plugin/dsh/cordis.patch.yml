@@ -1,0 +1,5 @@
+- insert:
+    - id: orbit-dsh
+      name: 'orbit-dsh-plugin'
+      config:
+        configPath: '~/.orbit/plugin.json'
