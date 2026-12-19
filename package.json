@@ -1,0 +1,14 @@
+{
+  "name": "orbit-agent-connector",
+  "version": "0.1.0",
+  "description": "Self-hosted authenticated relay and local agent connector for a watch controller",
+  "type": "module",
+  "private": true,
+  "repository": { "type": "git", "url": "https://github.com/chen1ncx/orbit.git" },
+  "engines": { "node": ">=22" },
+  "bin": { "orbit-agent": "bin/orbit-agent.mjs" },
+  "scripts": { "test": "node --test", "start": "node bin/orbit-agent.mjs" },
+  "dependencies": { "ws": "^8.18.3" },
+  "files": ["bin/", "src/", "README.md", "PROTOCOL.md", "LICENSE"],
+  "license": "MIT"
+}

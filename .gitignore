@@ -1,0 +1,13 @@
+node_modules/
+.orbit/
+*.tgz
+coverage/
+.env
+*.log
+android/.gradle/
+android/.maven-cache/
+android/local.properties
+android/**/build/
+*.jks
+*.keystore
+*.apk
