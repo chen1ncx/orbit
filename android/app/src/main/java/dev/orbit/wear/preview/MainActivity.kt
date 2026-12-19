@@ -4,15 +4,20 @@ import android.app.AlertDialog
 import android.content.Context
 import android.os.Bundle
 import android.text.InputType
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.SeekBar
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,10 +32,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -63,6 +72,10 @@ class MainActivity : ComponentActivity() {
 private fun OrbitApp(activity: MainActivity) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val preferences = remember { context.getSharedPreferences("orbit_ui", Context.MODE_PRIVATE) }
+    val systemDensity = LocalDensity.current
+    val defaultDpi = remember { context.resources.displayMetrics.densityDpi }
+    var uiDpi by remember { mutableIntStateOf(preferences.getInt("dpi", defaultDpi).coerceIn(200, 400)) }
     var page by remember { mutableStateOf("home") }
     var connection by remember { mutableStateOf<OrbitConnection?>(null) }
     var loaded by remember { mutableStateOf(false) }
@@ -164,6 +177,7 @@ private fun OrbitApp(activity: MainActivity) {
         }
     }
     BackHandler(page != "home") { page = "home"; invite = null }
+    CompositionLocalProvider(LocalDensity provides Density(uiDpi / 160f, systemDensity.fontScale)) {
     MaterialTheme(
         colorScheme = ColorScheme(
             primary = Lime, onPrimary = Color(0xFF1C2B0A), primaryContainer = Color(0xFF334326),
@@ -188,7 +202,7 @@ private fun OrbitApp(activity: MainActivity) {
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (!loaded) {
                     Heading("正在读取", "从手表私有存储加载连接")
-                } else if (connection == null) {
+                } else if (connection == null && page != "settings") {
                     Heading("连接你的 Agent", "真实连接 · 无演示数据")
                     Bubble("先配置中转服务", "输入服务地址和 Owner token。凭据仅保存在手表 App 私有目录，不会显示。")
                     Action("配置连接", Icons.Rounded.Tune, onClick = ::configure)
@@ -196,18 +210,16 @@ private fun OrbitApp(activity: MainActivity) {
                 } else when (page) {
                     "home" -> {
                         Heading("你的 Agent", "手机执行，手表掌控")
-                        if (agents.isEmpty()) Bubble("尚无 Agent", if (connected) "生成一次性邀请，在运行 Agent 的设备完成连接，再由你批准。" else "正在等待服务连接。")
-                        selected?.let { agent ->
+                        val agent = selected
+                        if (agent != null) {
                             AgentCard(agent, true) { page = "agents" }
-                            Action(if (task?.finished == false) "查看进行中任务" else "新任务", Icons.Rounded.Add,
-                                enabled = !busy && connected && (task?.finished == false || agent.online)) {
-                                if (task?.finished == false) page = "task" else newTask()
-                            }
+                            Action("新任务", Icons.Rounded.Add,
+                                enabled = !busy && connected && agent.online && task?.finished != false, onClick = ::newTask)
+                            if (task?.finished == false) Note("有任务正在进行，请到底部「任务」查看。")
+                        } else {
+                            Bubble("尚未选择 Agent", "到 Agent 页面添加、批准或选择一个 Agent。")
+                            Action("去添加 Agent", Icons.Rounded.Link, onClick = { page = "agents" })
                         }
-                        Action("Agent 列表 · ${agents.size}", Icons.Rounded.AutoAwesome, onClick = { page = "agents" })
-                        Action("添加 Agent", Icons.Rounded.Link, enabled = !busy && connected, onClick = { page = "pair" })
-                        if (task != null) Action("最近任务", Icons.Rounded.Layers, onClick = { page = "task" })
-                        Note("连接状态来自实时 API；Agent 列表每 2 秒更新。")
                     }
                     "agents" -> {
                         Heading("Agent 列表", "批准后才能下达任务")
@@ -221,12 +233,19 @@ private fun OrbitApp(activity: MainActivity) {
                                         perform { service -> service.approve(agent.id); agents = service.agents(); refresh++ }
                                     }.show()
                             }
+                            if (agent.approved) Action("撤销 ${agent.name}", Icons.Rounded.LinkOff, enabled = !busy && connected) {
+                                AlertDialog.Builder(context).setTitle("撤销 Agent？")
+                                    .setMessage("撤销 ${agent.name} 的访问权限？")
+                                    .setNegativeButton("返回", null).setPositiveButton("撤销") { _, _ ->
+                                        perform { service -> service.revoke(agent.id); agents = service.agents(); refresh++ }
+                                    }.show()
+                            }
                         }
                         Action("添加 Agent", Icons.Rounded.Link, enabled = !busy && connected, onClick = { page = "pair" })
                     }
                     "pair" -> {
                         Heading("添加 Agent", "一次性邀请 · 需手动批准")
-                        Bubble("先准备连接器", "在运行 Agent 的设备安装本项目的 orbit-agent 连接器。没有发布的 npm 包，不使用虚构 npx 包名。")
+                        Bubble("先准备插件", "在运行 DSH 的机器上使用 github.com/chen1ncx/orbit。先配对，再把 plugin/dsh 装进 DSH 并重启。")
                         Note("邀请是临时密钥。仅在你点击下方按钮后生成，请勿公开或截图。")
                         Action("生成一次性邀请", Icons.Rounded.Link, enabled = !busy && connected) {
                             perform { service -> invite = service.invite(); page = "invite" }
@@ -238,8 +257,8 @@ private fun OrbitApp(activity: MainActivity) {
                         Heading("连接邀请", if (seconds > 0) "${seconds} 秒后过期 · 请勿公开" else "邀请已过期")
                         if (current != null && seconds > 0) {
                             Bubble("一次性邀请（密钥）", current.value)
-                            Bubble("在 Agent 设备执行", "orbit-agent connect --server ${connection!!.server} --adapter dsh --invite-stdin")
-                            Note("运行后将上方一次性邀请粘贴到标准输入 stdin。不要把 Owner token 交给 Agent。")
+                            Bubble("在 Agent 设备执行", "orbit-agent plugin-pair --server ${connection!!.server} --invite-stdin")
+                            Note("把上方一次性邀请粘贴到标准输入；再安装仓库里的 plugin/dsh 到 DSH 并重启。不要把 Owner token 交给 Agent。")
                         } else Note("返回后重新生成；旧邀请不可继续使用。")
                         Action("查看待批准 Agent", Icons.Rounded.Check, onClick = { invite = null; page = "agents" })
                     }
@@ -256,14 +275,20 @@ private fun OrbitApp(activity: MainActivity) {
                                     enabled = !busy && connected && current.status != "cancelling") {
                                     perform { service -> service.cancel(current.id); task = service.task(current.id) }
                                 }
-                            } else Action("新任务", Icons.Rounded.Add,
-                                enabled = !busy && connected && selected?.online == true, onClick = ::newTask)
-                        } ?: Note("选择已批准且在线的 Agent，然后创建任务。")
+                            }
+                        } ?: Note("尚无任务。请回首页，向当前 Agent 发起新任务。")
                     }
                     "settings" -> {
-                        Heading("连接设置", "凭据只保存在本机私有目录")
-                        Bubble("中转地址", connection!!.server)
-                        Note(if (connection!!.cleartext) "注意：私有局域网 HTTP 不加密，Owner token 会在网络上传输。仅在可信测试网络使用；正式使用请配 HTTPS。" else "HTTPS 加密连接；仍请妥善保管 Owner token。")
+                        Heading("设置", "界面与连接")
+                        Action("界面 DPI · $uiDpi", Icons.Rounded.TextFields) {
+                            dpiDialog(context, uiDpi, defaultDpi, preview = { uiDpi = it }) { value ->
+                                uiDpi = value
+                                preferences.edit().putInt("dpi", value).apply()
+                            }
+                        }
+                        Note("DPI 低显示更多，高则界面更大。仅调整 Orbit，保留系统字体缩放。")
+                        Bubble("中转地址", connection?.server ?: "尚未配置")
+                        Note(if (connection?.cleartext == true) "注意：私有局域网 HTTP 不加密，Owner token 会在网络上传输。仅在可信测试网络使用；正式使用请配 HTTPS。" else "推荐 HTTPS 加密连接；请妥善保管 Owner token。")
                         Action("修改连接", Icons.Rounded.Tune, enabled = !busy, onClick = ::configure)
                         Action("重新读取 / 刷新", Icons.Rounded.Refresh, enabled = !busy) {
                             scope.launch {
@@ -272,15 +297,6 @@ private fun OrbitApp(activity: MainActivity) {
                                     if (next != connection) { agents = emptyList(); selectedId = null; task = null; invite = null; connected = false }
                                     connection = next; error = null; refresh++
                                 } catch (e: Exception) { error = "配置无法读取，请检查私有配置文件" }
-                            }
-                        }
-                        agents.filter { it.approved }.forEach { agent ->
-                            Action("撤销 ${agent.name}", Icons.Rounded.LinkOff, enabled = !busy && connected) {
-                                AlertDialog.Builder(context).setTitle("撤销 Agent？")
-                                    .setMessage("撤销 ${agent.name} 的访问权限？")
-                                    .setNegativeButton("返回", null).setPositiveButton("撤销") { _, _ ->
-                                        perform { service -> service.revoke(agent.id); agents = service.agents(); refresh++ }
-                                    }.show()
                             }
                         }
                         Note("Wear Material 3 · 1.5.6\n原生 Compose · Expressive motion")
@@ -295,11 +311,12 @@ private fun OrbitApp(activity: MainActivity) {
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color(0xFF191D16)).padding(horizontal = 3.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                 Nav("首页", Icons.Rounded.Home, page == "home") { page = "home"; invite = null }
-                Nav("Agent", Icons.Rounded.AutoAwesome, page == "agents") { page = "agents"; invite = null }
+                Nav("Agent", Icons.Rounded.AutoAwesome, page in listOf("agents", "pair", "invite")) { page = "agents"; invite = null }
                 Nav("任务", Icons.Rounded.Layers, page == "task") { page = "task"; invite = null }
                 Nav("设置", Icons.Rounded.Tune, page == "settings") { page = "settings"; invite = null }
             }
         }
+    }
     }
 }
 
@@ -311,6 +328,60 @@ private fun statusLabel(value: String): String = when (value) {
     "failed" -> "执行失败"
     "interrupted" -> "连接中断"
     else -> value
+}
+
+private fun dpiDialog(context: Context, initial: Int, defaultDpi: Int, preview: (Int) -> Unit, save: (Int) -> Unit) {
+    val fields = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(16, 4, 16, 4) }
+    val description = TextView(context).apply {
+        text = "200–400 DPI，步长 1。\n低：显示更多；高：界面更大。\n拖动立即预览；取消恢复原值。"
+        textSize = 12f
+    }
+    val value = EditText(context).apply {
+        hint = "DPI"; setSingleLine(); inputType = InputType.TYPE_CLASS_NUMBER
+        setText(initial.toString())
+    }
+    val slider = SeekBar(context).apply { max = 200; progress = initial - 200 }
+    var syncing = false
+    var committed = false
+    fun update(dpi: Int) {
+        if (syncing) return
+        syncing = true
+        slider.progress = dpi - 200
+        if (value.text.toString() != dpi.toString()) {
+            value.setText(dpi.toString()); value.setSelection(value.text.length)
+        }
+        value.error = null
+        preview(dpi)
+        syncing = false
+    }
+    slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+        override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) { if (fromUser) update(progress + 200) }
+        override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+        override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+    })
+    value.addTextChangedListener(object : TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+        override fun afterTextChanged(s: Editable?) {
+            if (syncing) return
+            val dpi = s.toString().toIntOrNull()
+            if (dpi != null && dpi in 200..400) update(dpi)
+        }
+    })
+    fields.addView(description); fields.addView(value); fields.addView(slider)
+    val scroll = ScrollView(context).apply { addView(fields) }
+    val dialog = AlertDialog.Builder(context).setTitle("界面 DPI").setView(scroll)
+        .setNegativeButton("取消", null).setNeutralButton("恢复默认", null).setPositiveButton("保存", null).create()
+    dialog.setOnDismissListener { if (!committed) preview(initial) }
+    dialog.setOnShowListener {
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { update(defaultDpi.coerceIn(200, 400)) }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val dpi = value.text.toString().toIntOrNull()
+            if (dpi == null || dpi !in 200..400) value.error = "请输入 200–400"
+            else { committed = true; save(dpi); dialog.dismiss() }
+        }
+    }
+    dialog.show()
 }
 
 private fun connectionDialog(context: Context, previous: OrbitConnection?, save: (OrbitConnection) -> Unit) {
@@ -408,8 +479,16 @@ private fun Note(text: String) {
 }
 
 @Composable
-private fun Nav(label: String, icon: ImageVector, selected: Boolean, onClick: () -> Unit) {
-    IconButton(onClick = onClick, modifier = Modifier.size(34.dp).semantics { contentDescription = label },
-        colors = IconButtonDefaults.iconButtonColors(containerColor = if (selected) Lime else Color.Transparent,
-            contentColor = if (selected) Ink else Quiet)) { Icon(icon, label, Modifier.size(18.dp)) }
+private fun RowScope.Nav(label: String, icon: ImageVector, selected: Boolean, onClick: () -> Unit) {
+    val tint = if (selected) Ink else Quiet
+    Column(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(16.dp))
+        .background(if (selected) Lime else Color.Transparent)
+        .semantics { contentDescription = label; this.selected = selected }
+        .clickable(role = Role.Tab, onClick = onClick).padding(vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Icon(icon, null, Modifier.size(17.dp), tint = tint)
+        Spacer(Modifier.height(2.dp))
+        Text(label, fontSize = 9.sp, lineHeight = 12.sp, color = tint,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
+    }
 }
